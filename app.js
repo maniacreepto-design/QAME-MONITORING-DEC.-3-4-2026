@@ -237,6 +237,8 @@ async function adminView(r) {
   } catch (e) { if (/^AUTH/.test(e.message)) { sessionStorage.removeItem('qame_tok'); return loginView(root); } throw e; }
   S.d4 = norm(def4(), S.d4); S.d5 = norm(def5(), S.d5);
   if (!S.d4.post.rows) S.d4.post.rows = def4().post.rows;
+  try { pull4(); pull5(); } catch (e) { console.error(e); }                       // fill from Form 1 on every visit; edited cells are never overwritten
+  if (window.QAME_PRINT) window.QAME_PRINT.provider = () => S.tab === 'f4' ? printSpec(4) : S.tab === 'f5' ? printSpec(5) : null;
   redraw = () => { const y = scrollY; root.replaceChildren(shell()); scrollTo(0, y); };
   redraw();
 }
@@ -271,6 +273,18 @@ function responses() {
   load();
   return h('section', { class: 'card' }, h('h2', {}, 'Form 1 responses'),
     h('p', { class: 'muted' }, 'Submitted participant evaluations. Removing one deletes it from the results; the participant’s own device will still show it as submitted.'), list);
+}
+
+/* ----- printing (layouts live in print.js and copy the DepEd Word forms) ----- */
+function printSpec(n) { return n === 4 ? { kind: 4, data: S.d4 } : { kind: 5, data: S.d5 }; }
+function doPrint(spec) {
+  if (!window.QAME_PRINT) return print();
+  try { window.QAME_PRINT.build(spec); } catch (e) { console.error(e); toast('Could not prepare the print layout: ' + e.message, true); return; }
+  setTimeout(() => print(), 80);
+}
+function blankForm1(day) {
+  const names = (((S.cfg.speakers || {})[day]) || []).filter(Boolean);
+  doPrint({ kind: 1, data: { schema: SCHEMA, types: TYPES, profile: {}, ratings: {}, speakers: names.length ? names : [''], comments: '' } });
 }
 
 /* ----- editable-field helpers ----- */
@@ -308,9 +322,9 @@ function actions(n) {
   const d = n === 4 ? S.d4 : S.d5, pull = n === 4 ? pull4 : pull5;
   return h('div', { class: 'actions' },
     h('button', { class: 'btn ghost', type: 'button', onclick: async () => { try { S.agg = await api('aggregates'); pull(); redraw(); toast('Pulled latest Form 1 results. Your overrides were kept.'); } catch (e) { toast(e.message, true); } } }, 'Pull from Form 1'),
-    h('button', { class: 'btn ghost', type: 'button', onclick: () => { d.ov = {}; pull(); redraw(); } }, 'Reset overrides'),
+    h('button', { class: 'btn ghost', type: 'button', onclick: () => { d.ov = {}; d.auto = {}; S.force = true; try { pull(); } finally { S.force = false; } redraw(); toast('Restored the automated values.'); } }, 'Reset overrides'),
     h('button', { class: 'btn ghost', type: 'button', 'aria-pressed': S.edit, onclick: () => { S.edit = !S.edit; redraw(); } }, S.edit ? 'Done editing labels' : 'Edit labels'),
-    h('button', { class: 'btn ghost', type: 'button', onclick: () => print() }, 'Print / PDF'),
+    h('button', { class: 'btn ghost', type: 'button', onclick: () => doPrint(printSpec(n)) }, 'Print / PDF'),
     h('button', { class: 'btn', type: 'button', onclick: async () => { try { await api('saveDoc', { form: n, doc: d }); toast(`Form ${n} saved to Google Sheets.`); } catch (e) { toast(e.message, true); } } }, 'Save'));
 }
 const sign = (d, obj, f, key, role) => h('div', { class: 'sign' }, txt(obj, f), h('small', {}, role));
@@ -320,6 +334,15 @@ const INSTR = 'This monitoring tool will be accomplished by the onsite monitor/s
 
 /* ----- auto-fill from Form 1 (never overwrites a cell the admin edited) ----- */
 function put(d, obj, f, key, v) { if (v != null && v !== '' && !d.ov[key]) obj[f] = v; }
+// Automated wording: written only into an empty field, or one that still holds the text we generated last time.
+// Anything the admin typed or changed is kept (we remember a short fingerprint of what we wrote, not the text).
+const fp = t => { let x = 5381; for (const ch of String(t)) x = ((x << 5) + x + ch.codePointAt(0)) | 0; return x + ':' + String(t).length; };
+function putT(d, obj, f, key, v) {
+  if (v == null || v === '') return;
+  d.auto ||= {};
+  if (S.force || !obj[f] || fp(obj[f]) === d.auto[key]) { obj[f] = v; d.auto[key] = fp(v); }
+}
+const AUTO = () => window.QAME_AUTO;
 function pullHeader(d) {
   const c = S.cfg, b = S.agg.byType || {};
   put(d, d.header, 'title', 'h.title', c.title); put(d, d.header, 'dateVenue', 'h.dateVenue', c.dateVenue);
@@ -342,12 +365,28 @@ function pull4() {
   const r0 = d.post.rows[0], O = A.overall || {};
   put(d, r0, 'pm', r0.id + 'pm', O.s1); put(d, r0, 'venue', r0.id + 'v', O.s2); put(d, r0, 'food', r0.id + 'fd', O.s3); put(d, r0, 'pmt', r0.id + 'pt', O.s4);
   put(d, d.post, 'overall', 'post.overall', mean([r0.pm, r0.acc, r0.venue, r0.food, r0.pmt]));
+  autoFill4(d, A);
+}
+function autoFill4(d, A) {
+  if (!AUTO() || !A.days || !Object.keys(A.days).length) return;
+  const g = AUTO().build4({ agg: A, schema: SCHEMA, d4: d });
+  d.sessionRows.forEach(r => putT(d, r, 'analysis', r.id + '.an', g.sessionRows[r.day]));
+  d.opsRows.forEach(o => putT(d, o, 'analysis', o.id + '.an', g.opsRows[o.day]));
+  putT(d, d, 'sessionFindings', 'sessionFindings', g.sessionFindings); putT(d, d, 'opsFindings', 'opsFindings', g.opsFindings); putT(d, d, 'incFindings', 'incFindings', g.incFindings);
+  // Critical incidents: one row per incident, keyed by day/area/speaker so a re-pull updates it instead of duplicating it. Rows added by hand are kept.
+  const F = ['incident', 'provider', 'action', 'status'], byId = {}; d.incidents.forEach(r => { byId[r.id] = r; });
+  const next = g.incidents.map(i => { const r = byId[i.id] || { id: i.id, auto: true, incident: '', provider: '', action: '', status: '' }; delete byId[i.id]; F.forEach(f => putT(d, r, f, r.id + '.' + f, i[f])); return r; });
+  const kept = Object.keys(byId).map(k => byId[k]).filter(r => F.some(f => String(r[f] || '').trim()) && (!r.auto || F.some(f => r[f] && fp(r[f]) !== (d.auto || {})[r.id + '.' + f])));
+  d.incidents = kept.concat(next); if (!d.incidents.length) d.incidents = [{ id: uid(), incident: '', provider: '', action: '', status: '' }];
+  putT(d, d.post, 'comments', 'post.comments', g.postComments); putT(d, d.post, 'learning', 'post.learning', g.postLearning); putT(d, d.post, 'analysis', 'post.analysis', g.postAnalysis);
+  putT(d, d, 'recFuture', 'recFuture', g.recFuture); putT(d, d, 'recPolicy', 'recPolicy', g.recPolicy);
 }
 function pull5() {
   const d = S.d5; pullHeader(d);
   put(d, d, 'daily', 'daily', (S.agg.overall || {}).mean);
   put(d, d, 'eop', 'eop', S.d4.post.overall);
   put(d, d, 'overall', 'overall', mean([d.daily, d.eop]));
+  if (AUTO() && S.agg.days && Object.keys(S.agg.days).length) { const g = AUTO().build5({ agg: S.agg, schema: SCHEMA, d5: d }); putT(d, d, 'analysis', 'analysis', g.analysis); putT(d, d, 'recs', 'recs', g.recs); }
 }
 
 /* ----- FORM 4 ----- */
@@ -428,6 +467,8 @@ function settings() {
     h('p', { class: 'muted' }, 'Only the admin can add or change these names. Each speaker gets their own Session and Facilitator ratings on the participant form. Blank names are ignored.'),
     spk,
     h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: !!c.open, onchange: e => c.open = e.target.checked }), h('span', {}, 'Accept Form 1 submissions')),
+    h('h3', {}, 'Print a blank Form 1'),
+    h('div', { class: 'row' }, Array.from({ length: Math.max(1, Math.min(14, +c.days || 1)) }, (_, i) => h('button', { class: 'btn ghost sm', type: 'button', onclick: () => blankForm1(i + 1) }, `Day ${i + 1}`))),
     h('div', { class: 'row' },
       h('button', { class: 'btn', type: 'button', onclick: async () => { try { await save(); } catch (e) { toast(e.message, true); } } }, 'Save settings'),
       h('button', { class: 'btn ghost', type: 'button', onclick: async () => { try { const v = await api('verify'); out.textContent = v.intact ? `Intact: ${v.rows} responses verified, no tampering detected.` : `ALERT: ${v.flagged.length} record(s) fail verification: ${v.flagged.join(', ')}${v.tailMismatch ? ' (latest records missing or altered)' : ''}`; } catch (e) { toast(e.message, true); } } }, 'Verify Form 1 integrity')), out);

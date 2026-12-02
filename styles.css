@@ -83,3 +83,37 @@ body:has(.admin) main{max-width:68rem}
  input,textarea,select{border:0!important;background:none!important;padding:.1rem}.ov{background:none!important}
  .grid th,.grid td{border:1px solid #000}.scroll{overflow:visible}
 }
+
+/* ===== DepEd RV-QAME print layout (pages are built by print.js to match the Word forms) ===== */
+#printRoot{position:absolute;left:-10000px;top:0;width:210mm}
+.pg{page:qform;position:relative;width:210mm;height:296.5mm;overflow:hidden;background:#fff;color:#000;box-sizing:border-box;padding:12.45mm 17.78mm 0;font:11pt/1.067 "Bookman Old Style","Bookman","URW Bookman","ITC Bookman","Palatino Linotype",Georgia,serif;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+.pg p{margin:0 0 8pt}.pg p.j{text-align:justify}
+.pg table{border-collapse:collapse;width:100%;table-layout:fixed}
+.pg td,.pg th{border:.5pt solid #000;padding:0 5.4pt;vertical-align:top;text-align:left;font-weight:400;overflow-wrap:anywhere}
+.pg th{font-weight:700;padding-top:1mm;padding-bottom:1mm}.pg .c{text-align:center}.pg th.l{text-align:left}
+.pg small{font-size:8pt}.pg .tx{white-space:pre-wrap;text-align:left}
+.pg .ph{margin:0}.pg .ph td{vertical-align:middle;padding:0 3pt}.pg .ph .banner td{padding:0;vertical-align:top;text-align:center}
+.pg .ph img{display:block;margin:0 auto}.pg .ph .code{vertical-align:bottom;text-align:center;padding-bottom:2mm}.pg .ph .ttl td{height:9.5mm}
+.pg .dt{margin:0 0 6mm}.pg .info{margin-bottom:8mm}.pg .info td{height:5mm}
+.pg .dt.sm th,.pg .dt.sm td{font-size:8pt}.pg .dt.sm td small{font-size:7pt}
+.pg .q{display:flex;margin:5mm 0 3mm 6.4mm}.pg .q span:first-child{flex:none;width:6.4mm}
+.pg .box td{height:22mm;padding-top:.5mm}.pg .box.tall td{height:20mm}.pg .box.tall .tx{margin-top:0}
+.pg .ruled{white-space:pre-wrap;line-height:1.45em;margin:0 0 8mm;background:repeating-linear-gradient(to bottom,transparent 0,transparent calc(1.45em - .5pt),#000 calc(1.45em - .5pt),#000 1.45em)}
+.pg .res td{height:16mm}.pg .res{margin-bottom:8mm}
+.pg .sign{display:grid;grid-template-columns:1fr 1fr;gap:12mm;margin-top:6mm}.pg .sl{margin:0 0 5mm}
+.pg .sn{margin:0;border-bottom:.5pt solid #000;width:78%;min-height:5.5mm;text-align:center}.pg .sr{margin:0;width:78%;text-align:center}
+.pg .tag{font-size:8pt;margin:12mm 0 0}
+.pg .scale{margin:0 0 2mm}.pg .sp{margin:6mm 0 3mm}.pg .sp2{margin:5mm 0 2mm}
+.pg .bl{padding-left:5.4pt}.pg .dt td.bl{text-indent:0}
+.pg .pf{position:absolute;left:15.32mm;top:268.82mm;width:166.71mm;height:23.54mm}
+
+.pg .ph td.code{color:#000;font-size:11pt;font-weight:700;letter-spacing:0;margin:0;vertical-align:bottom;text-align:center;padding-bottom:1.5mm;line-height:1.25}
+.pg .ph td.code b{font-weight:700}
+.pg .dt.ind td,.pg .dt.ind th{height:6.6mm;vertical-align:middle}.pg .dt.ind td[colspan="5"]{height:9mm}.pg .dt.ind td.bl{padding-top:.4mm;padding-bottom:.4mm}
+@page qform{size:A4;margin:0}
+@media print{
+ body.qprint{background:#fff}
+ body.qprint>*:not(#printRoot){display:none!important}
+ body.qprint #printRoot{position:static;left:auto;width:auto}
+ .pg{break-after:page;page-break-after:always}.pg:last-child{break-after:auto;page-break-after:auto}
+}
