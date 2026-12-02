@@ -61,11 +61,11 @@ const SCHEMA = [
     'The registration process was organized and systematic.', 'Relevant information/materials were available and accessible.',
     'The members of the secretariat/PMT were efficient, responsible, courteous and responsive to the needs of the participants.',
     'Socially inclusive, gender-sensitive, and non-discriminatory stereotypical language was always used.', 'The instructions given throughout the program were clear and easy to follow.'] },
-  { id: 's5', group: 'Evaluation of Session and Resource Speakers', title: 'Session', items: [
+  { id: 's5', per: true, group: 'Evaluation of Session and Resource Speakers', title: 'Session', items: [
     'The topic was relevant to our work', 'The session was well-planned', 'The objectives of the session were achieved.', 'The time allotment for the topic was adequate.',
     'The activities were appropriate for adult learners.', 'Time to start and to end was observed.', 'The learning materials were adequate and relevant.',
     'The support materials were adequate.', 'The participants were able to demonstrate their learning.'] },
-  { id: 's6', title: 'Facilitator/Resource Speaker', items: [
+  { id: 's6', per: true, title: 'Facilitator/Resource Speaker', items: [
     'The facilitator/resource speaker exhibited full grasp of the topic.', 'The facilitator/resource speaker was sensitive to the participants’ mood.',
     'The facilitator/resource speaker deepened learning by processing activities and asking stimulating questions.', 'The facilitator/resource speaker maintained positive learning environment.',
     'The facilitator/resource speaker used non-discriminatory, gender sensitive and socially inclusive language throughout the session.', 'The facilitator/resource speaker expressed ideas clearly',
@@ -93,7 +93,7 @@ async function form1View(root) {
     h('p', { class: 'code' }, 'RV-QAME TOOL-01'),
     h('h1', {}, 'Daily Online Monitoring and Evaluation Form'),
     cfg.title && h('p', { class: 'prog' }, cfg.title + (cfg.dateVenue ? ' — ' + cfg.dateVenue : '')),
-    h('p', {}, 'Rate the program using the scale below. Items that are not applicable may be skipped.'),
+    h('p', {}, 'Rate the program using the scale below. All items are required; the progress bar shows how many you have answered.'),
     h('div', { class: 'notice' }, h('strong', {}, 'Data Privacy Statement. '),
       'All the data to be generated will be treated with utmost confidentiality and shall be governed by Republic Act 10173, otherwise known as the Data Privacy Act of 2012.')));
   if (!cfg.open) { root.append(h('section', { class: 'card' }, h('h2', {}, 'Evaluation is not open'), h('p', {}, 'The program team has not opened this evaluation yet. Please check back later.'))); return; }
@@ -116,11 +116,32 @@ async function form1View(root) {
   }
 
   function build(day) {
-    const ratings = {}, avgs = {};
+    const ratings = {}, fieldsets = [];
     const f = h('form', { autocomplete: 'on' });
     const fld = (label, input) => h('label', { class: 'fld' }, h('span', {}, label), input);
-    const upd = s => { const v = mean(s.items.map((_, i) => ratings[s.id + '_' + (i + 1)])); avgs[s.id].textContent = v == null ? '—' : v.toFixed(2); };
     const submit = h('button', { class: 'btn', type: 'submit' }, 'Submit and lock');
+    // Speakers are entered by the admin (Program settings). If none are set for this day, one unnamed block is shown.
+    const named = (((cfg.speakers || {})[day]) || []).filter(Boolean);
+    const speakers = named.length ? named : [''];
+    const total = SCHEMA.reduce((n, s) => n + s.items.length * (s.per ? speakers.length : 1), 0);
+    const bar = h('progress', { class: 'pbar', max: total, 'aria-label': 'Survey progress' });
+    bar.value = 0;
+    const barTxt = h('span', { class: 'pbarTxt', 'aria-live': 'polite' }, `0 of ${total} answered`);
+    const refresh = () => { const n = Object.keys(ratings).length; bar.value = n; barTxt.textContent = n >= total ? `All ${total} answered. You can submit now.` : `${n} of ${total} answered`; };
+    function addBlock(s, prefix, title) {
+      const avg = h('output', {}, '—');
+      const card = h('section', { class: 'card' }, h('h2', {}, title));
+      const upd = () => { const v = mean(s.items.map((_, i) => ratings[prefix + s.id + '_' + (i + 1)])); avg.textContent = v == null ? '—' : v.toFixed(2); };
+      s.items.forEach((t, i) => {
+        const key = prefix + s.id + '_' + (i + 1);
+        const fs = h('fieldset', { class: 'ind' }, h('legend', {}, t),
+          h('div', { class: 'opts' },
+            SCALE.map(([v, l]) => h('label', { class: 'opt' }, h('input', { type: 'radio', name: key, value: v, onchange: () => { ratings[key] = v; fs.classList.remove('missing'); upd(); refresh(); } }), h('span', { class: 'n' }, v), h('span', { class: 't' }, l)))));
+        fieldsets.push({ key, el: fs }); card.append(fs);
+      });
+      card.append(h('p', { class: 'avg' }, 'Average: ', avg));
+      f.append(card);
+    }
 
     f.append(h('section', { class: 'card' }, h('h2', {}, 'Demographic profile'),
       fld('Name', h('input', { name: 'name', required: true, maxlength: 120, autocomplete: 'name' })),
@@ -131,21 +152,14 @@ async function form1View(root) {
       h('fieldset', { class: 'fld' }, h('legend', {}, 'Description of participant'),
         h('div', { class: 'chips' }, TYPES.map((t, i) => h('label', { class: 'chip' }, h('input', { type: 'radio', name: 'type', value: t, required: i === 0 }), h('span', {}, t)))))));
 
-    f.append(h('section', { class: 'card legend' }, h('strong', {}, 'Scale: '), SCALE.map(([n, l]) => h('span', {}, `(${n}) ${l}`))));
-    let last = '';
-    SCHEMA.forEach(s => {
-      if (s.group && s.group !== last) { last = s.group; f.append(h('h2', { class: 'grp' }, s.group)); }
-      const avg = h('output', {}, '—'); avgs[s.id] = avg;
-      const card = h('section', { class: 'card' }, h('h2', {}, s.title));
-      s.items.forEach((t, i) => {
-        const key = s.id + '_' + (i + 1);
-        card.append(h('fieldset', { class: 'ind' }, h('legend', {}, t),
-          h('div', { class: 'opts' },
-            SCALE.map(([v, l]) => h('label', { class: 'opt' }, h('input', { type: 'radio', name: key, value: v, onchange: () => { ratings[key] = v; upd(s); } }), h('span', { class: 'n' }, v), h('span', { class: 't' }, l))),
-            h('button', { type: 'button', class: 'link', onclick: () => { f.querySelectorAll(`input[name="${key}"]`).forEach(r => r.checked = false); delete ratings[key]; upd(s); } }, 'Skip'))));
-      });
-      card.append(h('p', { class: 'avg' }, 'Average: ', avg));
-      f.append(card);
+    f.append(h('section', { class: 'card legend' }, h('strong', {}, 'Scale: '), SCALE.map(([n, l]) => h('span', {}, `(${n}) ${l}`)),
+      h('div', { class: 'pbarRow' }, bar, barTxt)));
+    SCHEMA.filter(s => !s.per).forEach(s => addBlock(s, '', s.title));
+    const perSchema = SCHEMA.filter(s => s.per);
+    f.append(h('h2', { class: 'grp' }, perSchema[0].group));
+    speakers.forEach((name, k) => {
+      if (name) f.append(h('h3', { class: 'spk' }, `Speaker ${k + 1} of ${speakers.length}: ${name}`));
+      perSchema.forEach(s => addBlock(s, 'sp' + (k + 1) + '_', name ? `${s.title} — ${name}` : s.title));
     });
 
     f.append(h('section', { class: 'card' }, h('h2', {}, 'Comments/Suggestions'), h('textarea', { name: 'comments', rows: 5, maxlength: 2000, 'aria-label': 'Comments and suggestions' })));
@@ -156,12 +170,20 @@ async function form1View(root) {
 
     f.addEventListener('submit', async e => {
       e.preventDefault();
-      if (!Object.keys(ratings).length) return toast('Rate at least one indicator before submitting.', true);
+      const open = fieldsets.filter(x => ratings[x.key] == null);
+      if (open.length) {
+        open.forEach(x => x.el.classList.add('missing'));
+        open[0].el.scrollIntoView({ block: 'center' });
+        return toast(`Please answer every item: ${open.length} left.`, true);
+      }
       if (!await ask('Submit and lock?', `After you submit, your Day ${day} evaluation cannot be edited or resubmitted.`, 'Submit and lock')) return;
       submit.disabled = true;
       const fd = new FormData(f);
+      // Shared sections go in `flat`; each speaker's Session/Facilitator ratings stay separate.
+      const flat = {}, perSpeaker = speakers.map(name => ({ name, ratings: {} }));
+      Object.entries(ratings).forEach(([k, v]) => { const m = /^sp(\d+)_(.+)$/.exec(k); if (m) perSpeaker[m[1] - 1].ratings[m[2]] = v; else flat[k] = v; });
       try {
-        const res = await api('submit', { day, consent: fd.get('consent') === 'on', website: fd.get('website'), ratings, comments: fd.get('comments'),
+        const res = await api('submit', { day, consent: fd.get('consent') === 'on', website: fd.get('website'), ratings: flat, speakers: perSpeaker, comments: fd.get('comments'),
           profile: { name: fd.get('name'), email: fd.get('email'), sex: fd.get('sex'), position: fd.get('position'), office: fd.get('office'), type: fd.get('type') } });
         localStorage.setItem(lockKey(), JSON.stringify(res)); draw(); scrollTo(0, 0);
       } catch (err) {
@@ -342,12 +364,40 @@ function f5() {
 function settings() {
   const c = S.cfg, out = h('pre', { class: 'out' }), A = S.agg;
   const t = (k, l, type = 'text') => h('label', { class: 'fld' }, h('span', {}, l), h('input', { type, value: c[k] ?? '', oninput: e => c[k] = type === 'number' ? +e.target.value : e.target.value }));
+  // Facilitators/resource speakers per training day. Only the admin can edit these; participants just see them.
+  c.speakers ||= {};
+  const spk = h('div');
+  const drawSpk = () => {
+    const days = Math.max(1, Math.min(14, +c.days || 1));
+    spk.replaceChildren(...Array.from({ length: days }, (_, i) => {
+      const day = i + 1, arr = c.speakers[day] ||= [];
+      while (arr.length < 2) arr.push('');
+      return h('fieldset', { class: 'fld' }, h('legend', {}, `Day ${day}: facilitators/resource speakers (2 or more)`),
+        arr.map((name, j) => h('div', { class: 'spkrow' },
+          h('input', { value: name, maxlength: 120, placeholder: `Speaker ${j + 1} full name`, 'aria-label': `Day ${day} speaker ${j + 1} name`, oninput: e => { arr[j] = e.target.value; } }),
+          h('button', { type: 'button', class: 'x', 'aria-label': `Remove day ${day} speaker ${j + 1}`, onclick: () => { arr.splice(j, 1); drawSpk(); } }, '×'))),
+        h('button', { type: 'button', class: 'btn ghost sm', onclick: () => { arr.push(''); drawSpk(); } }, 'Add speaker'));
+    }));
+  };
+  drawSpk();
+  const daysFld = t('days', 'Number of training days', 'number');
+  daysFld.querySelector('input').addEventListener('input', drawSpk);
+  const save = async () => {
+    const days = Math.max(1, Math.min(14, +c.days || 1)), clean = {};
+    for (let d = 1; d <= days; d++) clean[d] = (c.speakers[d] || []).map(x => String(x).trim()).filter(Boolean).slice(0, 12);
+    S.cfg = await api('saveSettings', { settings: { ...c, speakers: clean } });
+    if (S.cfg.speakers === undefined) toast('Saved, but the server did not keep the speaker names. The Apps Script backend needs the speakers update.', true);
+    else toast('Settings saved.');
+  };
   return h('section', { class: 'card' }, h('h2', {}, 'Program settings'),
     h('p', { class: 'muted' }, `Form 1 responses for this program: ${A.n || 0}. Changing the Program ID starts a separate set of responses.`),
-    t('id', 'Program ID (letters, numbers, dashes)'), t('title', 'Title of Training Program'), t('dateVenue', 'Date and Venue'), t('provider', 'Learning Service Provider/Division'), t('areas', 'Learning Areas'), t('days', 'Number of training days', 'number'),
+    t('id', 'Program ID (letters, numbers, dashes)'), t('title', 'Title of Training Program'), t('dateVenue', 'Date and Venue'), t('provider', 'Learning Service Provider/Division'), t('areas', 'Learning Areas'), daysFld,
+    h('h3', {}, 'Facilitators/Resource Speakers'),
+    h('p', { class: 'muted' }, 'Only the admin can add or change these names. Each speaker gets their own Session and Facilitator ratings on the participant form. Blank names are ignored.'),
+    spk,
     h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: !!c.open, onchange: e => c.open = e.target.checked }), h('span', {}, 'Accept Form 1 submissions')),
     h('div', { class: 'row' },
-      h('button', { class: 'btn', type: 'button', onclick: async () => { try { S.cfg = await api('saveSettings', { settings: c }); toast('Settings saved.'); } catch (e) { toast(e.message, true); } } }, 'Save settings'),
+      h('button', { class: 'btn', type: 'button', onclick: async () => { try { await save(); } catch (e) { toast(e.message, true); } } }, 'Save settings'),
       h('button', { class: 'btn ghost', type: 'button', onclick: async () => { try { const v = await api('verify'); out.textContent = v.intact ? `Intact: ${v.rows} responses verified, no tampering detected.` : `ALERT: ${v.flagged.length} record(s) fail verification: ${v.flagged.join(', ')}${v.tailMismatch ? ' (latest records missing or altered)' : ''}`; } catch (e) { toast(e.message, true); } } }, 'Verify Form 1 integrity')), out);
 }
 })();
