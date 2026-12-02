@@ -236,9 +236,33 @@ async function adminView(r) {
 function shell() {
   const tab = (id, t) => h('button', { type: 'button', class: 'tab', 'aria-selected': S.tab === id, onclick: () => { S.tab = id; redraw(); } }, t);
   return h('div', { class: 'admin' },
-    h('div', { class: 'tabs' }, tab('f4', 'Form 4'), tab('f5', 'Form 5'), tab('set', 'Program and integrity'),
+    h('div', { class: 'tabs' }, tab('f4', 'Form 4'), tab('f5', 'Form 5'), tab('resp', 'Responses'), tab('set', 'Program and integrity'),
       h('button', { type: 'button', class: 'link', onclick: async () => { try { await api('logout'); } catch (_) {} sessionStorage.removeItem('qame_tok'); route(); } }, 'Sign out')),
-    S.tab === 'f4' ? f4() : S.tab === 'f5' ? f5() : settings());
+    S.tab === 'f4' ? f4() : S.tab === 'f5' ? f5() : S.tab === 'resp' ? responses() : settings());
+}
+
+/* ----- Form 1 responses: admin can review and remove submissions ----- */
+function responses() {
+  const list = h('div', {}, h('p', { class: 'muted' }, 'Loading…'));
+  async function load() {
+    try {
+      const d = await api('listResponses');
+      const rows = Array.isArray(d) ? d : (d && d.rows) || [];
+      if (!rows.length) return list.replaceChildren(h('p', { class: 'muted' }, 'No responses yet.'));
+      list.replaceChildren(h('div', { class: 'scroll' }, h('table', { class: 'grid resp' },
+        h('thead', {}, h('tr', {}, ['Reference no.', 'Day', 'Participant', 'Submitted', ''].map(x => h('th', {}, x)))),
+        h('tbody', {}, rows.map(r => h('tr', {}, h('td', {}, h('code', {}, r.ref)), h('td', {}, r.day), h('td', {}, r.name || ''), h('td', {}, r.at || ''),
+          h('td', {}, h('button', { type: 'button', class: 'btn ghost sm', 'aria-label': `Remove response ${r.ref}`, onclick: () => remove(r) }, 'Remove'))))))));
+    } catch (e) { list.replaceChildren(h('p', { class: 'err-text' }, e.message)); }
+  }
+  async function remove(r) {
+    if (!await ask('Remove this response?', `Response ${r.ref} (Day ${r.day}) will be removed from the results. This cannot be undone.`, 'Remove')) return;
+    try { await api('deleteResponse', { ref: r.ref }); S.agg = await api('aggregates'); toast('Response removed.'); load(); }
+    catch (e) { toast(e.message, true); }
+  }
+  load();
+  return h('section', { class: 'card' }, h('h2', {}, 'Form 1 responses'),
+    h('p', { class: 'muted' }, 'Submitted participant evaluations. Removing one deletes it from the results; the participant’s own device will still show it as submitted.'), list);
 }
 
 /* ----- editable-field helpers ----- */

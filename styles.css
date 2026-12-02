@@ -35,6 +35,7 @@ input:focus-visible,select:focus-visible,textarea:focus-visible,button:focus-vis
 .pbarTxt{font-weight:700;white-space:nowrap;font-size:.9rem}
 .spk{font-size:1.15rem;margin:1.6rem .25rem .6rem;color:var(--pine)}
 .ind.missing{background:#fdecea;border-radius:6px;outline:2px solid var(--bad);outline-offset:2px}
+.grid.resp td:last-child{width:auto;border:1px solid #9fb0a7}.grid.resp .btn{margin:0;color:var(--bad);border-color:var(--bad)}
 .spkrow{display:flex;gap:.5rem;align-items:center;margin-bottom:.5rem}.spkrow input{flex:1}
 .opt{position:relative;display:block;cursor:pointer}
 .opt input{position:absolute;opacity:0;width:1px;height:1px}
