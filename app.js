@@ -74,15 +74,23 @@ const SCHEMA = [
 ];
 
 /* ---------- routing ---------- */
+// Only the exact admin address opens the admin page; every other address (including none) opens the participant form.
+const isAdminRoute = () => /^#\/admin\/?$/.test(location.hash);
 async function route() {
   const root = $('#app');
   root.replaceChildren(h('p', { class: 'muted' }, 'Loading…'));
-  try { location.hash.startsWith('#/admin') ? await adminView(root) : await form1View(root); }
-  catch (e) { root.replaceChildren(h('section', { class: 'card err' }, h('h2', {}, 'Something went wrong'), h('p', {}, e.message))); }
+  const admin = isAdminRoute();
+  try { admin ? await adminView(root) : await form1View(root); }
+  catch (e) {
+    root.replaceChildren(h('section', { class: 'card err' },
+      h('h2', {}, admin ? 'The admin page could not be loaded' : 'The form could not be loaded'),
+      h('p', {}, admin ? e.message : 'Please check your internet connection and try again.'),
+      h('div', { class: 'row' }, h('button', { class: 'btn', type: 'button', onclick: route }, 'Try again'),
+        admin && h('a', { class: 'btn ghost', href: '#/' }, 'Go to the participant form'))));
+  }
   root.focus({ preventScroll: true });
 }
-addEventListener('hashchange', route);
-route();
+// NOTE: the first route() call is at the very bottom of this file, after every `const`/`let` below has been initialised.
 
 /* =====================================================================
    FORM 1 : participant rating survey (locked after submission)
@@ -424,4 +432,8 @@ function settings() {
       h('button', { class: 'btn', type: 'button', onclick: async () => { try { await save(); } catch (e) { toast(e.message, true); } } }, 'Save settings'),
       h('button', { class: 'btn ghost', type: 'button', onclick: async () => { try { const v = await api('verify'); out.textContent = v.intact ? `Intact: ${v.rows} responses verified, no tampering detected.` : `ALERT: ${v.flagged.length} record(s) fail verification: ${v.flagged.join(', ')}${v.tailMismatch ? ' (latest records missing or altered)' : ''}`; } catch (e) { toast(e.message, true); } } }, 'Verify Form 1 integrity')), out);
 }
+
+/* ---------- start (must stay last: everything above is now initialised) ---------- */
+addEventListener('hashchange', route);
+route();
 })();
