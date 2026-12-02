@@ -1,0 +1,353 @@
+(() => {
+'use strict';
+const CFG = window.QAME_CONFIG || {};
+const $ = (s, r = document) => r.querySelector(s);
+const uid = () => Math.random().toString(36).slice(2, 9);
+
+/* ---------- tiny DOM helper (text only: never innerHTML with data) ---------- */
+function h(tag, attrs, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (k === 'class') e.className = v;
+    else if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
+    else if (k === 'value') e.value = v;
+    else if (v === true) e.setAttribute(k, '');
+    else if (v !== false && v != null) e.setAttribute(k, v);
+  }
+  kids.flat().forEach(c => { if (c == null || c === false) return; e.append(c instanceof Node ? c : document.createTextNode(c)); });
+  return e;
+}
+function toast(msg, bad) {
+  const t = h('div', { class: 'toast' + (bad ? ' bad' : ''), role: 'status' }, msg);
+  document.body.append(t); setTimeout(() => t.remove(), 4500);
+}
+function ask(title, body, ok) {
+  return new Promise(res => {
+    const d = h('dialog', {}, h('h2', {}, title), h('p', {}, body),
+      h('div', { class: 'row end' },
+        h('button', { class: 'btn ghost', type: 'button', onclick: () => { d.close(); res(false); } }, 'Go back'),
+        h('button', { class: 'btn', type: 'button', onclick: () => { res(true); d.close(); } }, ok)));
+    d.addEventListener('close', () => { res(false); d.remove(); });
+    document.body.append(d); d.showModal();
+  });
+}
+async function api(action, body = {}) {
+  if (!CFG.API_URL || CFG.API_URL.includes('PASTE_')) throw new Error('API_URL is not set. Create config.js from config.example.js.');
+  const token = sessionStorage.getItem('qame_tok');
+  const r = await fetch(CFG.API_URL, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ action, token, ...body }) });
+  const j = await r.json();
+  if (!j.ok) throw new Error(j.error);
+  return j.data;
+}
+
+/* ---------- scoring ---------- */
+const mean = a => { a = a.filter(x => x !== '' && x != null && !isNaN(x)).map(Number); return a.length ? Math.round(a.reduce((s, x) => s + x, 0) / a.length * 100) / 100 : null; };
+// Descriptor bands: edit here if your office uses different cut-offs.
+const describe = v => v === '' || v == null ? '' : v >= 3.5 ? 'Strongly Agree' : v >= 2.5 ? 'Agree' : v >= 1.5 ? 'Disagree' : 'Strongly Disagree';
+const SCALE = [[4, 'Strongly Agree'], [3, 'Agree'], [2, 'Disagree'], [1, 'Strongly Disagree']];
+const TYPES = ['Teaching', 'Non-Teaching', 'Teaching Related'];
+const SCHEMA = [
+  { id: 's1', title: 'I. Program Management, Objectives and Content', items: [
+    'The training program was delivered as planned.', 'The training program was managed efficiently.', 'The training program was well-structured.',
+    'The program objectives were clearly presented.', 'The program and session objectives were attained.', 'The time allotted for the activities were sufficient.',
+    'The program content was appropriate and beneficial to participants’ roles and responsibilities.'] },
+  { id: 's2', title: 'II. Training Venue', items: [
+    'The venue is well-lighted and well-ventilated', 'The venue has adequate soundproofing.', 'The venue has sufficient space for program activities.',
+    'The venue has sanitary and hygienic conditions with adequate comfort rooms.', 'The venue has a strong and reliable internet connection working during the program.'] },
+  { id: 's3', title: 'III. Food/Meals', items: [
+    'The meals were nutritious, well-prepared and tasty.', 'The meals considered the needs of participants with special dietary requirements.',
+    'The meals were sufficient in quantity.', 'The meals were based on the menu/purchase order.'] },
+  { id: 's4', title: 'IV. Program Management Team/Administrative Arrangements', items: [
+    'The registration process was organized and systematic.', 'Relevant information/materials were available and accessible.',
+    'The members of the secretariat/PMT were efficient, responsible, courteous and responsive to the needs of the participants.',
+    'Socially inclusive, gender-sensitive, and non-discriminatory stereotypical language was always used.', 'The instructions given throughout the program were clear and easy to follow.'] },
+  { id: 's5', group: 'Evaluation of Session and Resource Speakers', title: 'Session', items: [
+    'The topic was relevant to our work', 'The session was well-planned', 'The objectives of the session were achieved.', 'The time allotment for the topic was adequate.',
+    'The activities were appropriate for adult learners.', 'Time to start and to end was observed.', 'The learning materials were adequate and relevant.',
+    'The support materials were adequate.', 'The participants were able to demonstrate their learning.'] },
+  { id: 's6', title: 'Facilitator/Resource Speaker', items: [
+    'The facilitator/resource speaker exhibited full grasp of the topic.', 'The facilitator/resource speaker was sensitive to the participants’ mood.',
+    'The facilitator/resource speaker deepened learning by processing activities and asking stimulating questions.', 'The facilitator/resource speaker maintained positive learning environment.',
+    'The facilitator/resource speaker used non-discriminatory, gender sensitive and socially inclusive language throughout the session.', 'The facilitator/resource speaker expressed ideas clearly',
+    'The facilitator/resource speaker used appropriate training aids.', 'The facilitator/resource speaker observed appropriate attire.',
+    'The facilitator/resource speaker was able to firm up attainment of objectives of the session.'] }
+];
+
+/* ---------- routing ---------- */
+async function route() {
+  const root = $('#app');
+  root.replaceChildren(h('p', { class: 'muted' }, 'Loading…'));
+  try { location.hash.startsWith('#/admin') ? await adminView(root) : await form1View(root); }
+  catch (e) { root.replaceChildren(h('section', { class: 'card err' }, h('h2', {}, 'Something went wrong'), h('p', {}, e.message))); }
+  root.focus({ preventScroll: true });
+}
+addEventListener('hashchange', route);
+route();
+
+/* =====================================================================
+   FORM 1 : participant rating survey (locked after submission)
+   ===================================================================== */
+async function form1View(root) {
+  const cfg = await api('config');
+  root.replaceChildren(h('section', { class: 'card hero' },
+    h('p', { class: 'code' }, 'RV-QAME TOOL-01'),
+    h('h1', {}, 'Daily Online Monitoring and Evaluation Form'),
+    cfg.title && h('p', { class: 'prog' }, cfg.title + (cfg.dateVenue ? ' — ' + cfg.dateVenue : '')),
+    h('p', {}, 'Rate the program using the scale below. Items that are not applicable may be skipped.'),
+    h('div', { class: 'notice' }, h('strong', {}, 'Data Privacy Statement. '),
+      'All the data to be generated will be treated with utmost confidentiality and shall be governed by Republic Act 10173, otherwise known as the Data Privacy Act of 2012.')));
+  if (!cfg.open) { root.append(h('section', { class: 'card' }, h('h2', {}, 'Evaluation is not open'), h('p', {}, 'The program team has not opened this evaluation yet. Please check back later.'))); return; }
+
+  const sel = h('select', { id: 'day', 'aria-label': 'Training day' }, Array.from({ length: cfg.days }, (_, i) => h('option', { value: i + 1 }, 'Day ' + (i + 1))));
+  const body = h('div');
+  root.append(h('section', { class: 'card' }, h('label', { class: 'fld', for: 'day' }, h('span', {}, 'Which training day are you evaluating?'), sel)), body);
+  const lockKey = () => `qame_lock_${cfg.id}_${sel.value}`;
+  function draw() {
+    const lock = localStorage.getItem(lockKey());
+    body.replaceChildren(lock ? locked(JSON.parse(lock), +sel.value) : build(+sel.value));
+  }
+  sel.addEventListener('change', draw);
+
+  function locked(l, day) {
+    return h('section', { class: 'card seal' }, h('h2', {}, 'Submitted and locked'),
+      h('p', {}, `Your Day ${day} evaluation has been recorded. It can no longer be edited or resubmitted.`),
+      l.ref && h('p', {}, 'Reference no.: ', h('code', {}, l.ref)), l.at && h('p', { class: 'muted' }, 'Recorded ' + l.at),
+      l.hash && h('p', { class: 'muted' }, 'Integrity code: ', h('code', {}, l.hash.slice(0, 16))));
+  }
+
+  function build(day) {
+    const ratings = {}, avgs = {};
+    const f = h('form', { autocomplete: 'on' });
+    const fld = (label, input) => h('label', { class: 'fld' }, h('span', {}, label), input);
+    const upd = s => { const v = mean(s.items.map((_, i) => ratings[s.id + '_' + (i + 1)])); avgs[s.id].textContent = v == null ? '—' : v.toFixed(2); };
+    const submit = h('button', { class: 'btn', type: 'submit' }, 'Submit and lock');
+
+    f.append(h('section', { class: 'card' }, h('h2', {}, 'Demographic profile'),
+      fld('Name', h('input', { name: 'name', required: true, maxlength: 120, autocomplete: 'name' })),
+      fld('Email', h('input', { name: 'email', type: 'email', required: true, maxlength: 120, autocomplete: 'email' })),
+      fld('Sex', h('select', { name: 'sex', required: true }, h('option', { value: '' }, 'Choose'), ['Male', 'Female', 'Prefer not to say'].map(x => h('option', { value: x }, x)))),
+      fld('Position', h('input', { name: 'position', required: true, maxlength: 120 })),
+      fld('Office/Division', h('input', { name: 'office', required: true, maxlength: 160 })),
+      h('fieldset', { class: 'fld' }, h('legend', {}, 'Description of participant'),
+        h('div', { class: 'chips' }, TYPES.map((t, i) => h('label', { class: 'chip' }, h('input', { type: 'radio', name: 'type', value: t, required: i === 0 }), h('span', {}, t)))))));
+
+    f.append(h('section', { class: 'card legend' }, h('strong', {}, 'Scale: '), SCALE.map(([n, l]) => h('span', {}, `(${n}) ${l}`))));
+    let last = '';
+    SCHEMA.forEach(s => {
+      if (s.group && s.group !== last) { last = s.group; f.append(h('h2', { class: 'grp' }, s.group)); }
+      const avg = h('output', {}, '—'); avgs[s.id] = avg;
+      const card = h('section', { class: 'card' }, h('h2', {}, s.title));
+      s.items.forEach((t, i) => {
+        const key = s.id + '_' + (i + 1);
+        card.append(h('fieldset', { class: 'ind' }, h('legend', {}, t),
+          h('div', { class: 'opts' },
+            SCALE.map(([v, l]) => h('label', { class: 'opt' }, h('input', { type: 'radio', name: key, value: v, onchange: () => { ratings[key] = v; upd(s); } }), h('span', { class: 'n' }, v), h('span', { class: 't' }, l))),
+            h('button', { type: 'button', class: 'link', onclick: () => { f.querySelectorAll(`input[name="${key}"]`).forEach(r => r.checked = false); delete ratings[key]; upd(s); } }, 'Skip'))));
+      });
+      card.append(h('p', { class: 'avg' }, 'Average: ', avg));
+      f.append(card);
+    });
+
+    f.append(h('section', { class: 'card' }, h('h2', {}, 'Comments/Suggestions'), h('textarea', { name: 'comments', rows: 5, maxlength: 2000, 'aria-label': 'Comments and suggestions' })));
+    f.append(h('input', { name: 'website', class: 'hp', tabindex: '-1', autocomplete: 'off', 'aria-hidden': 'true' }));
+    f.append(h('section', { class: 'card' },
+      h('label', { class: 'check' }, h('input', { type: 'checkbox', name: 'consent', required: true }), h('span', {}, 'I have read the Data Privacy Statement and consent to the collection and processing of my information for QAME monitoring.')),
+      h('p', { class: 'muted' }, 'Submissions are final. Once submitted, this evaluation is locked and cannot be edited or resubmitted.'), submit));
+
+    f.addEventListener('submit', async e => {
+      e.preventDefault();
+      if (!Object.keys(ratings).length) return toast('Rate at least one indicator before submitting.', true);
+      if (!await ask('Submit and lock?', `After you submit, your Day ${day} evaluation cannot be edited or resubmitted.`, 'Submit and lock')) return;
+      submit.disabled = true;
+      const fd = new FormData(f);
+      try {
+        const res = await api('submit', { day, consent: fd.get('consent') === 'on', website: fd.get('website'), ratings, comments: fd.get('comments'),
+          profile: { name: fd.get('name'), email: fd.get('email'), sex: fd.get('sex'), position: fd.get('position'), office: fd.get('office'), type: fd.get('type') } });
+        localStorage.setItem(lockKey(), JSON.stringify(res)); draw(); scrollTo(0, 0);
+      } catch (err) {
+        if (/^LOCKED/.test(err.message)) { localStorage.setItem(lockKey(), JSON.stringify({ ref: '', at: '', hash: '' })); draw(); }
+        else { toast(err.message, true); submit.disabled = false; }
+      }
+    });
+    return f;
+  }
+  draw();
+}
+
+/* =====================================================================
+   ADMIN PORTAL (token issued by the Apps Script backend; no secrets here)
+   ===================================================================== */
+function loginView(root) {
+  const pw = h('input', { type: 'password', required: true, autocomplete: 'current-password', 'aria-label': 'Admin password' });
+  const msg = h('p', { class: 'err-text', role: 'alert' });
+  root.replaceChildren(h('form', { class: 'card narrow', onsubmit: async e => {
+    e.preventDefault(); msg.textContent = '';
+    try { const r = await api('login', { password: pw.value }); sessionStorage.setItem('qame_tok', r.token); route(); }
+    catch (err) { msg.textContent = err.message; pw.value = ''; }
+  } }, h('h1', {}, 'Admin sign-in'), h('p', { class: 'muted' }, 'Forms 4 and 5 are restricted to the QAME administrator. The password is verified by the server, never in this page.'),
+    h('label', { class: 'fld' }, h('span', {}, 'Password'), pw), msg, h('button', { class: 'btn', type: 'submit' }, 'Sign in')));
+}
+
+const S = { tab: 'f4', edit: false };
+let root, redraw;
+
+const norm = (def, saved) => { const o = Object.assign(def, saved || {}); o.header = Object.assign(def.header, (saved || {}).header); o.labels ||= {}; o.ov ||= {}; return o; };
+const newHeader = () => ({ title: '', dateVenue: '', provider: '', areas: '', teaching: '', nonTeaching: '', related: '' });
+const def4 = () => ({ labels: {}, ov: {}, header: newHeader(), sessionRows: [], sessionFindings: '', opsRows: [], opsFindings: '',
+  incidents: [{ id: uid(), incident: '', provider: '', action: '', status: '' }], incFindings: '',
+  post: { rows: [{ id: uid(), label: 'Online evaluation mean (auto)', pm: '', acc: '', venue: '', food: '', pmt: '' }], overall: '', comments: '', learning: '', analysis: '' },
+  recFuture: '', recPolicy: '', submittedBy: '', notedBy: '', notedRole: 'School Head/PSDS/Chief ES' });
+const def5 = () => ({ labels: {}, ov: {}, header: newHeader(), daily: '', eop: '', overall: '', analysis: '', recs: '', preparedBy: '', notedBy: '' });
+
+async function adminView(r) {
+  root = r;
+  if (!sessionStorage.getItem('qame_tok')) return loginView(root);
+  try {
+    [S.cfg, S.agg, S.d4, S.d5] = [await api('config'), await api('aggregates'), await api('getDoc', { form: 4 }), await api('getDoc', { form: 5 })];
+  } catch (e) { if (/^AUTH/.test(e.message)) { sessionStorage.removeItem('qame_tok'); return loginView(root); } throw e; }
+  S.d4 = norm(def4(), S.d4); S.d5 = norm(def5(), S.d5);
+  if (!S.d4.post.rows) S.d4.post.rows = def4().post.rows;
+  redraw = () => { const y = scrollY; root.replaceChildren(shell()); scrollTo(0, y); };
+  redraw();
+}
+
+function shell() {
+  const tab = (id, t) => h('button', { type: 'button', class: 'tab', 'aria-selected': S.tab === id, onclick: () => { S.tab = id; redraw(); } }, t);
+  return h('div', { class: 'admin' },
+    h('div', { class: 'tabs' }, tab('f4', 'Form 4'), tab('f5', 'Form 5'), tab('set', 'Program and integrity'),
+      h('button', { type: 'button', class: 'link', onclick: async () => { try { await api('logout'); } catch (_) {} sessionStorage.removeItem('qame_tok'); route(); } }, 'Sign out')),
+    S.tab === 'f4' ? f4() : S.tab === 'f5' ? f5() : settings());
+}
+
+/* ----- editable-field helpers ----- */
+const lab = (d, key, def) => S.edit
+  ? h('input', { class: 'lbl', value: d.labels[key] ?? def, 'aria-label': 'Edit label', oninput: e => d.labels[key] = e.target.value })
+  : h('span', {}, d.labels[key] ?? def);
+function txt(obj, f, o = {}) {
+  const e = h(o.area ? 'textarea' : 'input', { value: obj[f] ?? '', rows: o.area ? 4 : null, class: o.d && o.d.ov[o.key] ? 'ov' : '' });
+  e.addEventListener('input', () => { obj[f] = e.value; if (o.d) { o.d.ov[o.key] = true; e.classList.add('ov'); } });
+  return e;
+}
+function num(d, obj, f, key) {
+  const dsc = h('small', { class: 'dsc' }, describe(obj[f]));
+  const i = h('input', { type: 'number', step: '0.01', min: '1', max: '4', class: 'num' + (d.ov[key] ? ' ov' : ''), value: obj[f] ?? '' });
+  i.addEventListener('input', () => { obj[f] = i.value === '' ? '' : +i.value; d.ov[key] = true; i.classList.add('ov'); dsc.textContent = describe(obj[f]); });
+  return h('div', { class: 'numcell' }, i, dsc);
+}
+const area = (d, obj, f, key, def) => h('div', { class: 'fld' }, lab(d, key, def), txt(obj, f, { area: true }));
+const q = (d, key, def) => h('h3', {}, lab(d, key, def));
+function grid(d, list, cols, mk) {
+  return h('div', {},
+    h('div', { class: 'scroll' }, h('table', { class: 'grid' },
+      h('thead', {}, h('tr', {}, cols.map(c => h('th', {}, lab(d, c[0], c[1]))), h('th', {}))),
+      h('tbody', {}, list.map((r, i) => h('tr', {}, cols.map(c => h('td', {}, c[2](r))),
+        h('td', {}, h('button', { type: 'button', class: 'x', 'aria-label': 'Remove row', onclick: () => { list.splice(i, 1); redraw(); } }, '×'))))))),
+    h('button', { type: 'button', class: 'btn ghost sm', onclick: () => { list.push(mk()); redraw(); } }, 'Add row'));
+}
+function header(d) {
+  const H = d.header, t = (k, l) => h('div', { class: 'fld' }, lab(d, 'hl_' + k, l), txt(H, k, { d, key: 'h.' + k }));
+  return h('section', { class: 'sheet' }, t('title', 'Title of Training Program'), t('dateVenue', 'Date and Venue'), t('provider', 'Learning Service Provider/Division'), t('areas', 'Learning Areas'),
+    h('div', { class: 'fld' }, lab(d, 'hl_part', 'No. & Description of Participants'),
+      h('div', { class: 'three' }, [['teaching', 'Teaching'], ['nonTeaching', 'Non-Teaching'], ['related', 'Teaching Related']].map(([k, l]) => h('div', {}, h('small', {}, lab(d, 'hl_' + k, l)), txt(H, k, { d, key: 'h.' + k }))))));
+}
+function actions(n) {
+  const d = n === 4 ? S.d4 : S.d5, pull = n === 4 ? pull4 : pull5;
+  return h('div', { class: 'actions' },
+    h('button', { class: 'btn ghost', type: 'button', onclick: async () => { try { S.agg = await api('aggregates'); pull(); redraw(); toast('Pulled latest Form 1 results. Your overrides were kept.'); } catch (e) { toast(e.message, true); } } }, 'Pull from Form 1'),
+    h('button', { class: 'btn ghost', type: 'button', onclick: () => { d.ov = {}; pull(); redraw(); } }, 'Reset overrides'),
+    h('button', { class: 'btn ghost', type: 'button', 'aria-pressed': S.edit, onclick: () => { S.edit = !S.edit; redraw(); } }, S.edit ? 'Done editing labels' : 'Edit labels'),
+    h('button', { class: 'btn ghost', type: 'button', onclick: () => print() }, 'Print / PDF'),
+    h('button', { class: 'btn', type: 'button', onclick: async () => { try { await api('saveDoc', { form: n, doc: d }); toast(`Form ${n} saved to Google Sheets.`); } catch (e) { toast(e.message, true); } } }, 'Save'));
+}
+const sign = (d, obj, f, key, role) => h('div', { class: 'sign' }, txt(obj, f), h('small', {}, role));
+const docTitle = (code, t, sub) => h('div', { class: 'doctitle' }, h('p', { class: 'code' }, code), h('h1', {}, t), sub && h('p', {}, sub));
+const notice = (instr) => h('p', { class: 'notice' }, h('strong', {}, 'Instructions: '), instr, ' ', h('strong', {}, 'Data Privacy Statement: '), 'All the data to be generated will be treated with utmost confidentiality and shall be governed by Republic Act 10173, otherwise known as the Data Privacy Act of 2012.');
+const INSTR = 'This monitoring tool will be accomplished by the onsite monitor/s. This will form part of the QAME reports to be submitted to the program owner/PMT a week after the conduct of the training program.';
+
+/* ----- auto-fill from Form 1 (never overwrites a cell the admin edited) ----- */
+function put(d, obj, f, key, v) { if (v != null && v !== '' && !d.ov[key]) obj[f] = v; }
+function pullHeader(d) {
+  const c = S.cfg, b = S.agg.byType || {};
+  put(d, d.header, 'title', 'h.title', c.title); put(d, d.header, 'dateVenue', 'h.dateVenue', c.dateVenue);
+  put(d, d.header, 'provider', 'h.provider', c.provider); put(d, d.header, 'areas', 'h.areas', c.areas);
+  put(d, d.header, 'teaching', 'h.teaching', b['Teaching']); put(d, d.header, 'nonTeaching', 'h.nonTeaching', b['Non-Teaching']); put(d, d.header, 'related', 'h.related', b['Teaching Related']);
+}
+function pull4() {
+  const d = S.d4, A = S.agg; pullHeader(d);
+  for (let day = 1; day <= S.cfg.days; day++) {
+    const a = (A.days || {})[day] || {};
+    let r = d.sessionRows.find(x => +x.day === day);
+    if (!r) d.sessionRows.push(r = { id: uid(), day, sess: '', fac: '', comments: '', analysis: '' });
+    put(d, r, 'sess', r.id + 's', a.session); put(d, r, 'fac', r.id + 'f', a.facilitator);
+    if (!r.comments && a.comments && a.comments.length) r.comments = a.comments.join(' | ').slice(0, 1500);
+    let o = d.opsRows.find(x => +x.day === day);
+    if (!o) d.opsRows.push(o = { id: uid(), day, rating: '', comments: '', analysis: '' });
+    put(d, o, 'rating', o.id + 'r', a.ops);
+  }
+  d.sessionRows.sort((a, b) => a.day - b.day); d.opsRows.sort((a, b) => a.day - b.day);
+  const r0 = d.post.rows[0], O = A.overall || {};
+  put(d, r0, 'pm', r0.id + 'pm', O.s1); put(d, r0, 'venue', r0.id + 'v', O.s2); put(d, r0, 'food', r0.id + 'fd', O.s3); put(d, r0, 'pmt', r0.id + 'pt', O.s4);
+  put(d, d.post, 'overall', 'post.overall', mean([r0.pm, r0.acc, r0.venue, r0.food, r0.pmt]));
+}
+function pull5() {
+  const d = S.d5; pullHeader(d);
+  put(d, d, 'daily', 'daily', (S.agg.overall || {}).mean);
+  put(d, d, 'eop', 'eop', S.d4.post.overall);
+  put(d, d, 'overall', 'overall', mean([d.daily, d.eop]));
+}
+
+/* ----- FORM 4 ----- */
+function f4() {
+  const d = S.d4, P = d.post;
+  const dayIn = r => { const i = h('input', { type: 'number', min: 1, class: 'day', value: r.day, 'aria-label': 'Day' }); i.addEventListener('input', () => r.day = +i.value); return i; };
+  const ta = (r, f) => txt(r, f, { area: true });
+  return h('article', { class: 'doc' }, docTitle('RV-QAME TOOL-04', 'Monitoring and Evaluation Analysis Form', '(Daily M&E and End-of-Program Evaluation)'), notice(INSTR), header(d),
+    q(d, 'q1', 'What is the general evaluation of the session and facilitation?'),
+    grid(d, d.sessionRows, [['c_day', 'Day', dayIn], ['c_sess', 'Overall Rating for the Session', r => num(d, r, 'sess', r.id + 's')], ['c_fac', 'Overall Rating for Facilitators', r => num(d, r, 'fac', r.id + 'f')],
+      ['c_com', 'Summary of Comments and Suggestions', r => ta(r, 'comments')], ['c_ana', 'Analysis', r => ta(r, 'analysis')]], () => ({ id: uid(), day: d.sessionRows.length + 1, sess: '', fac: '', comments: '', analysis: '' })),
+    area(d, d, 'sessionFindings', 'l_f1', 'Major Observations/Findings:'),
+    q(d, 'q2', 'What is the general rating of the training program’s daily operations?'),
+    grid(d, d.opsRows, [['o_day', 'Day', dayIn], ['o_rate', 'Overall Rating', r => num(d, r, 'rating', r.id + 'r')], ['o_com', 'Summary of Significant Comments and Suggestions', r => ta(r, 'comments')], ['o_ana', 'Analysis', r => ta(r, 'analysis')]],
+      () => ({ id: uid(), day: d.opsRows.length + 1, rating: '', comments: '', analysis: '' })),
+    area(d, d, 'opsFindings', 'l_f2', 'Major Observations/Findings:'),
+    q(d, 'q3', 'Are there critical incidents that should be addressed by the Training Program Provider/Management?'),
+    grid(d, d.incidents, [['i_inc', 'Critical Incident/s Based on STAR (5Ws & H)', r => ta(r, 'incident')], ['i_prov', 'Training Provider', r => ta(r, 'provider')], ['i_act', 'Action Taken by the Program Management', r => ta(r, 'action')], ['i_st', 'Status', r => ta(r, 'status')]],
+      () => ({ id: uid(), incident: '', provider: '', action: '', status: '' })),
+    area(d, d, 'incFindings', 'l_f3', 'Major Observations/Findings:'),
+    q(d, 'q4', 'What is the general post-program evaluation rating of the entire program?'),
+    grid(d, P.rows, [['p_row', 'Source', r => txt(r, 'label')], ['p_pm', 'Program Management, Objectives and Content', r => num(d, r, 'pm', r.id + 'pm')], ['p_acc', 'Accommodation', r => num(d, r, 'acc', r.id + 'a')],
+      ['p_ven', 'Training Venue', r => num(d, r, 'venue', r.id + 'v')], ['p_food', 'Food/Meals', r => num(d, r, 'food', r.id + 'fd')], ['p_pmt', 'Program Management Team/Administrative Arrangements', r => num(d, r, 'pmt', r.id + 'pt')]],
+      () => ({ id: uid(), label: '', pm: '', acc: '', venue: '', food: '', pmt: '' })),
+    h('div', { class: 'fld' }, lab(d, 'l_ov', 'Overall Rating'), num(d, P, 'overall', 'post.overall')),
+    area(d, P, 'comments', 'l_pc', 'Summary of Comments and Suggestions Based on Participants Feedback'), area(d, P, 'learning', 'l_sl', 'Significant Learning'), area(d, P, 'analysis', 'l_an', 'Analysis'),
+    q(d, 'q5', 'Recommendations for future training program improvements:'), txt(d, 'recFuture', { area: true }),
+    q(d, 'q6', 'Recommendations for Policy Action:'), txt(d, 'recPolicy', { area: true }),
+    h('div', { class: 'signs' }, h('div', {}, h('p', {}, lab(d, 'l_sb', 'Submitted by:')), sign(d, d, 'submittedBy', '', 'QAME Monitor')),
+      h('div', {}, h('p', {}, lab(d, 'l_nb', 'Noted:')), sign(d, d, 'notedBy', '', ''), txt(d, 'notedRole'))),
+    actions(4));
+}
+
+/* ----- FORM 5 ----- */
+function f5() {
+  const d = S.d5;
+  return h('article', { class: 'doc' }, docTitle('RV-QAME TOOL-05', 'Overall Monitoring & Evaluation Results Form'), notice(INSTR), header(d),
+    h('div', { class: 'scroll' }, h('table', { class: 'grid results' }, h('thead', {}, h('tr', {}, h('th', {}, lab(d, 'r1', 'Result of Daily Online Evaluation')), h('th', {}, lab(d, 'r2', 'Result of End-of-Program Evaluation')), h('th', {}, lab(d, 'r3', 'Overall Result')))),
+      h('tbody', {}, h('tr', {}, h('td', {}, num(d, d, 'daily', 'daily')), h('td', {}, num(d, d, 'eop', 'eop')), h('td', {}, num(d, d, 'overall', 'overall')))))),
+    area(d, d, 'analysis', 'l_a', 'Analysis:'), area(d, d, 'recs', 'l_r', 'Recommendations:'),
+    h('div', { class: 'signs' }, h('div', {}, h('p', {}, lab(d, 'l_pb', 'Prepared by:')), sign(d, d, 'preparedBy', '', 'Name of QAME Monitor')), h('div', {}, h('p', {}, lab(d, 'l_n', 'Noted:')), sign(d, d, 'notedBy', '', 'Chief ES'))),
+    actions(5));
+}
+
+/* ----- program settings and integrity ----- */
+function settings() {
+  const c = S.cfg, out = h('pre', { class: 'out' }), A = S.agg;
+  const t = (k, l, type = 'text') => h('label', { class: 'fld' }, h('span', {}, l), h('input', { type, value: c[k] ?? '', oninput: e => c[k] = type === 'number' ? +e.target.value : e.target.value }));
+  return h('section', { class: 'card' }, h('h2', {}, 'Program settings'),
+    h('p', { class: 'muted' }, `Form 1 responses for this program: ${A.n || 0}. Changing the Program ID starts a separate set of responses.`),
+    t('id', 'Program ID (letters, numbers, dashes)'), t('title', 'Title of Training Program'), t('dateVenue', 'Date and Venue'), t('provider', 'Learning Service Provider/Division'), t('areas', 'Learning Areas'), t('days', 'Number of training days', 'number'),
+    h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: !!c.open, onchange: e => c.open = e.target.checked }), h('span', {}, 'Accept Form 1 submissions')),
+    h('div', { class: 'row' },
+      h('button', { class: 'btn', type: 'button', onclick: async () => { try { S.cfg = await api('saveSettings', { settings: c }); toast('Settings saved.'); } catch (e) { toast(e.message, true); } } }, 'Save settings'),
+      h('button', { class: 'btn ghost', type: 'button', onclick: async () => { try { const v = await api('verify'); out.textContent = v.intact ? `Intact: ${v.rows} responses verified, no tampering detected.` : `ALERT: ${v.flagged.length} record(s) fail verification: ${v.flagged.join(', ')}${v.tailMismatch ? ' (latest records missing or altered)' : ''}`; } catch (e) { toast(e.message, true); } } }, 'Verify Form 1 integrity')), out);
+}
+})();
